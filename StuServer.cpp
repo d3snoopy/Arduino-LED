@@ -29,7 +29,7 @@ uint8_t packVals[] = {128, 64, 32, 16, 8, 4, 2, 1};
 static const unsigned int setupNumEntries = 6;
 static const char* setupLabels[] = {
   "Light Sensor gain mode",
-  "Tempterature Sensor units",
+  "Temperature Sensor units",
   "Number of TLC5947 in the chain:",
   "Number of TLC59711 in the chain:",
   "Number of Output Chains to configure:",
@@ -261,6 +261,7 @@ StuServer::StuServer()
   bool _wifiHasConnected = false;
   bool _wifiReconnect = false;
   bool _wifiRevert = false;
+  bool _wifiSave = false;
   LEDControl _LED();
 }
 
@@ -1287,10 +1288,10 @@ void StuServer::setupPage(WiFiClient client, String POSTResult)
   client.println(br);
 
   client.printf("<label for=\"%s\">%s</label>\n",
-                setupIDs[0], setupLabels[0]);
-  client.printf("<select name=\"%s\" id=\"%s\">\n", setupIDs[0], setupIDs[0]);
+                setupIDs[1], setupLabels[1]);
+  client.printf("<select name=\"%s\" id=\"%s\">\n", setupIDs[1], setupIDs[1]);
   for (uint8_t i=0;i<numTempUnits;i++) {
-    if (i == _LED._lightGain) {
+    if (i == _LED._tempUnits) {
       client.printf("<option value=\"%u\" selected>%s</option>\n", i, tempUnits[i]);
     } else {
       client.printf("<option value=\"%u\">%s</option>\n", i, tempUnits[i]);
@@ -1415,48 +1416,7 @@ void StuServer::LUTPage(WiFiClient client, String POSTResult)
   String thisLUTFile = "/LUT"+LUTNum+".txt";
   File file = LittleFS.open(thisLUTFile);
 
-  //Find out what sensors we have and populate them in the list.
-  Serial.println("Getting number of sensors");
-  //_LED._s->verifyDeviceCount();
-  //Serial.println(_LED._s->getDeviceCount());
-
-  uint8_t numSensors = _LED._s->getDS18Count();  // Might need to do getDeviceCount instead.
-  //Serial.println(numSensors); //Do another start maybe??
-  //If there's nothing on the bus, it seems to spam a large number of sensors (120).
-  if (numSensors > _LED._maxTemp) {
-    Serial.printf("Found %u; more than the max allowed number of sensors. Ignoring the bus.\n", numSensors, _LED._maxTemp);
-    numSensors = 0; //TODO: Make this zero after we get real sensors a remove the fake ones below.
-  }
-
-  //TODO: Going to need to debug this code when we get real sensors.
-  DeviceAddress tempIDs[numSensors] = {};
-  if (numSensors > 0) {
-    DeviceAddress thisAddress;
-    for (uint8_t i = 0; i < numSensors; i++) {
-      //Serial.printf("Getting address for device # %u\n", i);
-      _LED._s->getAddress(thisAddress, i);
-      for (uint8_t j=0;j<8;j++) {
-        tempIDs[i][j] = thisAddress[j];
-        //Serial.print(thisAddress[j]);
-      }
-      //Serial.println();
-    }
-  }
-
-  //TODO: Once we get real sensors, comment these lines out.
-  //Add a couple fake addresses. Copied from fomr example code so I think these are realistic.
-  /*
-  numSensors = 2;
-  DeviceAddress tempID1 = { 0x28, 0x1D, 0x39, 0x31, 0x2, 0x0, 0x0, 0xF0 };
-  DeviceAddress tempID2 = { 0x28, 0x3F, 0x1C, 0x31, 0x2, 0x0, 0x0, 0x2 };
-  for (uint8_t j=0;j<8;j++) {
-    tempIDs[0][j] = tempID1[j];
-  }
-  for (uint8_t j=0;j<8;j++) {
-    tempIDs[1][j] = tempID2[j];
-  }
-  */
-  //TODO Once we have real sensor, comment out the fake addresses above.
+  //TODO: Read the known sensors and populate them!
 
   uint8_t n = 0; //Counter for our input IDs.
 
@@ -1497,8 +1457,8 @@ void StuServer::LUTPage(WiFiClient client, String POSTResult)
   //Serial.println(thisSensor);
   client.printf("<option value=\"%s\">%s</option>\n", LUTInputIDs[0], LUTInputLabels[0]);
 
-  for (uint8_t i=0; i<numSensors; i++) {
-    String s = _LED.address2String(tempIDs[i]);
+  for (uint8_t i=0; i<_LED._numTemp; i++) {
+    String s = _LED.tempIdx2String(i);
     //Serial.printf("Address for discovered device %u: %s\n", i, s.c_str());
     //Serial.println(esp_get_free_heap_size());
     if (thisSensor == s) {
@@ -2089,6 +2049,7 @@ bool StuServer::connectWiFi(bool interactive)
   // Connect to Wi-Fi
   WiFi.mode(WIFI_STA);
   WiFi.begin(_ssid.c_str(), _password.c_str());
+  Serial.printf("Number of previous failures: %d\n", _wifiConnectAttempts);
   Serial.print("Connecting to WiFi ..");
   int count=0;
   while (WiFi.status() != WL_CONNECTED) {
@@ -2106,11 +2067,13 @@ bool StuServer::connectWiFi(bool interactive)
         continue;
       } else if (interactive) {
         //On boot we're failing to connect to a previously known-good WIFI.
+        Serial.println("");
         Serial.println("Failed to connect on timeout. Incrementing count of failed boots.");
         _wifiConnectAttempts += 1;
         if (_wifiConnectAttempts >= maxWiFiBootFails) {
           _ssid = "";
           _password = "";
+          Serial.println("");
           Serial.println("Failed to connect on boot too many times; resetting WIFI info.");
         }
 
@@ -2133,7 +2096,7 @@ bool StuServer::connectWiFi(bool interactive)
   Serial.print(rssi);
   Serial.println(" dBm");
 
-  if (!_wifiHasConnected || _wifiConnectAttempts > 0){
+  if (_wifiSave){
     // This is our first success, or a success after a logged boot failure.
     _wifiHasConnected = true;
     _wifiConnectAttempts = 0;
@@ -2170,6 +2133,7 @@ void StuServer::getWiFi()
   Serial.print(" password: ");
   Serial.println(_password);
   Serial.println("Attempting to connect now");
+  _wifiSave = true;
 }
 
 void StuServer::getAdmin(fs::FS &fs)

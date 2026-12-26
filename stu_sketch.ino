@@ -12,6 +12,9 @@
 #define OWPin 32
 
 
+//TODO: Addin MiniLED support to allow aRGB control.
+
+
 // Define some constants.
 StuServer LEDServer;
 WiFiServer server(80);
@@ -28,6 +31,8 @@ uint32_t nextIn = 1000;
 uint32_t nextLight = 0;
 uint32_t lastmillis = 0;
 bool lightRunning = false;
+uint32_t nextTempScan = 0;
+uint32_t tempScanTime = 86400000; //24 hours in milliseconds.
 
 //The DallasTemperature stuff.
 OneWire oneWire(OWPin);
@@ -52,8 +57,6 @@ void setup() {
   // start the temperature sensors.
   Serial.println("Starting temperature sensors");
   sensors.begin();
-  //Hand the object to the LEDControl.
-  LEDServer._LED.setTemp(sensors);
   Serial.println("Loaded temperature sensors");
 
   // start our web server
@@ -107,6 +110,7 @@ void loop() {
 
   //Read the inputs and do LUT calculations.
   if (nextIn < millis()) {
+    doTemp();
     LEDServer._LED.calcLUT();
     nextIn = millis()+inUpdateTime;
     if (!lightRunning) nextLight = nextIn - 300; //This overrides the number the the light read sets, but tries to get the light value just in time for when it's used. But, don't touch it if the light is actually running.
@@ -247,8 +251,46 @@ void doDDP() {
 }
 
 void doLight() {
+  //If flagged for a gain update and we're not in the middle of a read, update the gain.
+  if (LEDServer._LED._updateLightGain && !lightRunning) {
+    //Set the gain configuration of the light sensor.
+    //Wire.beginTransmission(0x29);
+    //Wire.write(0xA0);
+    //Wire.write(0x03);
+    //Wire.endTransmission();
+    //TODO: Move this over to a flaggeed operation that the doLight does.
+    Wire.beginTransmission(0x29);
+    Wire.write(0xA1);
+    Wire.write(0x80); //System Reset
+    Wire.endTransmission();
+    Wire.beginTransmission(0x29);
+    Wire.write(0xA1);
+    switch (LEDServer._LED._lightGain) {
+      case 0:
+        Wire.write(0x01); //Low Gain, 200ms
+        break;
+      case 1:
+        Wire.write(0x11); //Medium Gain, 200ms
+        break;
+      case 2:
+        Wire.write(0x21); //High Gain, 200ms
+        break;
+      case 3:
+        Wire.write(0x31); //Maximum Gain, 200ms
+        break;
+    }
+    Wire.endTransmission();
+    Wire.beginTransmission(0x29);
+    Wire.write(0xA0);
+    Wire.write(0x00);  //Disable the chip (not sure it's strictly required, but doing it anyway.)
+    Wire.endTransmission();
+
+    LEDServer._LED._updateLightGain = false;
+  }
+
   //If we're past next light and a light isn't running, then kick one off.
   if (millis() > nextLight && !lightRunning) {
+    //Serial.println("Starting a light read"); ///////////
     Wire.beginTransmission(0x29);
     Wire.write(0xA0);
     Wire.write(0x03);
@@ -271,6 +313,7 @@ void doLight() {
     Wire.requestFrom(0x29, 1);
     uint8_t haveRes = Wire.read();
     if (haveRes == 49) {
+      //Serial.println("Light result ready"); //////////////////////
       //We do have a result ready.
       uint8_t ch[4] = {};
       uint8_t reg[4] = {0x14, 0x15, 0x16, 0x17};
@@ -296,6 +339,46 @@ void doLight() {
 
       //Save the read values to our LED Control object.
       LEDServer._LED.setLight(ch);
+    }
+  }
+}
+
+void doTemp() {
+  //If we're past our next scan, do a scan of the sensor IDs on the bus and update our LUT alignment.
+  if (millis() > nextTempScan) {
+    //Find out what sensors we have and populate them in the list.
+    Serial.println("Getting number of sensors");
+
+    //Manually count the devices based on whether we get a good address.
+    sensors.requestTemperatures();
+
+    uint8_t numSensors = 0;
+    while (numSensors < LEDServer._LED._maxTemp) {
+      DeviceAddress thisAddress;
+      if (sensors.getAddress(thisAddress, numSensors)) {
+        LEDServer._LED.setAddress(numSensors, thisAddress);
+        numSensors++;
+      } else {
+        //Out of addresses.
+        LEDServer._LED._numTemp = numSensors;
+        break;
+      }
+    }
+    //Make sure to schedule the next scan after doing it.
+    nextTempScan = millis() + tempScanTime;
+
+    //Also, need to re-read the LUTs so the ID alignment is reset (if needed).
+    LEDServer._LED.getLUT(LittleFS);
+  }
+
+  //Function only called every nextIn, so don't need to check the time or update the next scheduled time.
+  for (uint8_t i=0;i<LEDServer._LED._numTemp;i++) {
+    DeviceAddress a;
+    LEDServer._LED.getTempAddress(i, a);
+    if (LEDServer._LED._tempUnits == 0) {
+      LEDServer._LED.setTemp(i, sensors.getTempC(a));
+    } else {
+      LEDServer._LED.setTemp(i, sensors.getTempF(a));
     }
   }
 }

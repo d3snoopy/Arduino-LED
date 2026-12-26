@@ -23,7 +23,8 @@
 #define maxLight 3
 #define maxTLC5947 10
 #define maxTLC59711 10
-static const uint16_t maxChan = maxTLC5947 * 24 + maxTLC59711 * 12;
+#define maxChan 450
+//= maxTLC5947 * 24 + maxTLC59711 * 12;
 
 static const uint8_t pVals[] = { 128, 64, 32, 16, 8, 4, 2, 1 };
 static const uint16_t lVals[] = { 2048, 1024, 512, 256, 128, 64, 32, 16 };
@@ -83,7 +84,7 @@ int32_t chanVals[maxChan] = {};
 int32_t inVal[3] = {};
 int32_t dlyVal[3] = {};
 int32_t LUTVals[maxLUT][3] = {};
-bool goodTemp[maxTemp] = {};
+uint8_t _numTemp;
 DeviceAddress tempID[maxTemp] = {};  //Saved temp IDs from the user input. This way we can handle temp sensors coming/going and the order changing gracefully.
 int32_t tempVals[maxTemp] = {};       //Maybe don't even use? Read the temp and directly perform the LUT.
 uint8_t DDPVals[maxChan] = {};
@@ -111,8 +112,9 @@ LEDControl::LEDControl() {
   _maxChain = maxChain;
   _maxLUT = maxLUT;
   _maxLUTEntries = maxLUTEntries;
-  _maxChan = maxTLC5947 * 24 + maxTLC59711 * 12;
+  _maxChan = maxChan;
   _maxTemp = maxTemp;
+
 
   //Setup the SPIs.
   _5947->begin(_5947_SCLK, _5947_MISO, _5947_MOSI, _5947_SS);
@@ -176,36 +178,8 @@ void LEDControl::getSetup(fs::FS &fs) {
       _SSz = 1;
     }
 
-    //Set the gain configuration of the light sensor.
-    //Wire.beginTransmission(0x29);
-    //Wire.write(0xA0);
-    //Wire.write(0x03);
-    //Wire.endTransmission();
-    Wire.beginTransmission(0x29);
-    Wire.write(0xA1);
-    Wire.write(0x80); //System Reset
-    Wire.endTransmission();
-    Wire.beginTransmission(0x29);
-    Wire.write(0xA1);
-    switch (_lightGain) {
-      case 0:
-        Wire.write(0x01); //Low Gain, 200ms
-        break;
-      case 1:
-        Wire.write(0x11); //Medium Gain, 200ms
-        break;
-      case 2:
-        Wire.write(0x21); //High Gain, 200ms
-        break;
-      case 3:
-        Wire.write(0x31); //Maximum Gain, 200ms
-        break;
-    }
-    Wire.endTransmission();
-    Wire.beginTransmission(0x29);
-    Wire.write(0xA0);
-    Wire.write(0x00);  //Disable the chip (not sure it's strictly required, but doing it anyway.)
-    Wire.endTransmission();
+    _updateLightGain = true;
+
   }
 }
 
@@ -468,6 +442,7 @@ void LEDControl::getLUT(fs::FS &fs) {
     }
     Serial.println("File open success!");
     goodLUT[l] = true;
+    LIV[l] = 0; //This will get replaced later on successful reads, but doing this defaults the value to 0.
 
     //First line: Input ID.
     uint8_t li = file.read();
@@ -485,7 +460,6 @@ void LEDControl::getLUT(fs::FS &fs) {
           if (tempT[i] != 0) nonZeros = true;
         }
 
-        goodTemp[l] = nonZeros;
         file.read();  //Read out the trailing newline after the id.
 
         if (!nonZeros) {
@@ -513,12 +487,8 @@ void LEDControl::getLUT(fs::FS &fs) {
           }
         }
         if (!foundMatch) {
-          //Need to save and use a new tempID.
-          for (uint8_t j = 0; j < 8; j++) {
-            tempID[tempCtr][j] = tempT[j];
-          }
-          LIV[l] = tempCtr;
-          tempCtr++;
+          //The ID configured on the LUT page no longer exists on the bus, so don't use.
+          LI[l] = 0;
         }
         for (uint8_t i = 0; i < 4; i++) file.read();  //Read out the 4 bytes for the L and D entries.
         break;
@@ -554,7 +524,6 @@ void LEDControl::getLUT(fs::FS &fs) {
         break;
       default:
         LI[l] = 0;
-        LIV[l] = 0;
         for (uint8_t i = 0; i < 13; i++) file.read(); //8 byte address, L, D.
         Serial.printf("LI[%u]: %i\n", l, LI[l]);
         Serial.printf("LIV[%u]: %i\n", l, LIV[l]);
@@ -861,7 +830,7 @@ void LEDControl::calcLUT() {
       case 1:
       {
         //Temp
-        inVal = (int32_t) getTemp(LIV[l])*1000;  //do the 1kfloat conversion.
+        inVal = tempVals[LIV[l]];  //1kfloat conversion already done.
         break;
       }
       case 2:
@@ -870,7 +839,7 @@ void LEDControl::calcLUT() {
         switch (LIV[l]) {
           case 1:
             //IR
-            inVal = _lightVals[1]*1000; //TODO: Is the *1k a good idea?
+            inVal = _lightVals[1]*1000;
             break;
           case 2:
             //Fullspectrum
@@ -1106,10 +1075,9 @@ void LEDControl::printStatus(WiFiClient client) {
   client.println("<h3>Sensor Values:</h3>");
   client.println("<ul>");
   client.printf("<li>Light Sensor Visible: %u, Full Spectrum: %u, IR: %u</li>\n", _lightVals[0]-_lightVals[1], _lightVals[0], _lightVals[1]);
-  for (uint8_t i=0;i<_maxTemp;i++) {
-    if (goodTemp[i]) {
-      client.printf("<li>Temperature Sensor: %s: %f</li>\n", address2String(tempID[i]).c_str(), getTemp(i)); //Does it need a c_Str?
-    }
+  for (uint8_t i=0;i<_numTemp;i++) {
+    float t = tempVals[i];
+    client.printf("<li>Temperature Sensor: %s: %f</li>\n", address2String(tempID[i]).c_str(), t/1000); //Does it need a c_Str?
   }
   client.println("</ul>");
   client.println("<h3>Look Up Table Values:</h3>");
@@ -1135,12 +1103,7 @@ void LEDControl::setLight(uint8_t c[]) {
   _lightVals[1] = uint16_t(c[3]) << 8 | uint16_t(c[2]);
 }
 
-void LEDControl::setTemp(DallasTemperature s) {
-  _s=&s;
-}
-
-String LEDControl::address2String(DeviceAddress a)
-{
+String LEDControl::address2String(DeviceAddress a) {
   char thisAddr[17] = "";
   for (uint8_t i = 0; i < 8; i++)
   {
@@ -1160,24 +1123,23 @@ String LEDControl::address2String(DeviceAddress a)
   return (String)thisAddr;
 }
 
-float LEDControl::getTemp(uint8_t id) {
-  //Test for a bad bus state and drop out before we get a crash.
-  if (_s->getDS18Count() > _maxTemp) return 0;
+String LEDControl::tempIdx2String(uint8_t idx) {
+  return (address2String(tempID[idx]));
+}
 
-  float temp;
-  if (goodTemp[id] && _s->isConnected(tempID[id])) { //Trying the isconnected to try to reduce crashes.
+void LEDControl::setTemp(uint8_t i, float t) {
+  //Store a temperature value for index i.
+  tempVals[i] = 1000*t;
+}
 
-    if (!_tempUnits) {
-      temp = _s->getTempC(tempID[id]);
-    } else {
-      temp = _s->getTempF(tempID[id]);
-    }
-  } else {
-    return 0;
+void LEDControl::setAddress(uint8_t i, DeviceAddress a) {
+  for (uint8_t j=0;j<8;j++) {
+    tempID[i][j] = a[j];
   }
-  if (temp == DEVICE_DISCONNECTED_C) {
-    Serial.printf("Error: Could not read temperature data for device: %s\n", address2String(tempID[id]).c_str()); //This only spams if the device is theoretically connected but we couldn't read.
-    return 0;
+}
+
+void LEDControl::getTempAddress(uint8_t i, DeviceAddress &a) {
+  for (uint8_t j=0;j<8;j++) {
+    a[j] = tempID[i][j];
   }
-  return temp;  //do the 1kfloat conversion.
 }

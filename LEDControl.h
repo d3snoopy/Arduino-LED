@@ -18,6 +18,7 @@ class LEDControl
     void setDDPVal(uint16_t idx, uint8_t val);
     void setLight(uint8_t c[]);
     void printStatus(WiFiClient client);
+    void getLUT(fs::FS &fs);
     uint8_t _outCfg;
     uint8_t _tempPin;
     uint8_t _5947DIN;
@@ -43,15 +44,18 @@ class LEDControl
     uint16_t _lightVals[2];
     uint8_t _maxTemp;
     uint8_t _tempUnits;
-    void setTemp(DallasTemperature s);
-    DallasTemperature *_s;
+    void setTemp(uint8_t i, float t);
+    void setAddress(uint8_t i, DeviceAddress a);
+    void getTempAddress(uint8_t i, DeviceAddress &a);
     String address2String(DeviceAddress a);
+    String tempIdx2String(uint8_t idx);
+    uint8_t _numTemp;
+    bool _updateLightGain;
 
   private:
     int _pageRequested;
     void getConfig(fs::FS &fs);
     void getSetup(fs::FS &fs);
-    void getLUT(fs::FS &fs);
     int32_t calcTriangle(int32_t P1, int32_t P2, int32_t P3, uint32_t time);
     int32_t calcSquare(int32_t P1, int32_t P2, int32_t P3, uint32_t time);
     int32_t calcQuad(int32_t P1, int32_t P2, int32_t P3, uint32_t time);

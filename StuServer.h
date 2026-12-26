@@ -29,6 +29,7 @@ class StuServer
     uint8_t _wifiConnectAttempts;
     bool _wifiReconnect;
     bool _wifiRevert;
+    bool _wifiSave;
     void htmlHeader(WiFiClient client, String title, String POSTResult = "");
     void htmlFooter(WiFiClient client);
     bool checkPassword(String &line);
